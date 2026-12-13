@@ -175,3 +175,70 @@ function refusalReport(dir: string, root: 'game' | 'app', caps: DossierCaps, err
     `(buildDossier stopped at the first it met: ${err.message})`,
   ].join('\n');
 }
+
+// ---- handover summary: a readout of what this run handed in ----
+//
+// buildDossier already refuses anything over its caps, so nothing here can
+// change the entry. This only prints, after the dossier is written, what
+// actually landed in the output directory: how many game files and bytes,
+// each screenshot with its size, and the dossier's own size. A line marked
+// "over cap" means the caps above and this readout disagree, which is worth
+// a look before the entry goes in. When no dossier was written (the run
+// above refused), there is nothing to summarise.
+
+function handoverSummary(outDir: string): void {
+  const dossierPath = join(outDir, 'dossier.json');
+  if (!existsSync(dossierPath)) {
+    console.log('main.ts: handover summary skipped: no dossier.json was written');
+    return;
+  }
+  const pretty = (bytes: number): string => {
+    if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(2)} MiB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+    return `${bytes} bytes`;
+  };
+  const lines: string[] = [];
+  const gameDir = join(outDir, 'game');
+  if (!existsSync(gameDir)) {
+    lines.push('  over cap: game/ is missing from the output');
+  } else {
+    let files = 0;
+    let bytes = 0;
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.isFile()) {
+          files += 1;
+          bytes += lstatSync(path).size;
+        }
+      }
+    };
+    walk(gameDir);
+    lines.push(`  game/: ${files} files, ${pretty(bytes)} in all`);
+    if (bytes > caps.game_max_bytes) lines.push(`  over cap: game/ is ${pretty(bytes)} (max ${pretty(caps.game_max_bytes)})`);
+    if (!existsSync(join(gameDir, 'index.html'))) lines.push('  over cap: game/index.html is missing');
+  }
+  const shotsDir = join(outDir, 'screenshots');
+  if (!existsSync(shotsDir)) {
+    lines.push('  over cap: screenshots/ is missing from the output');
+  } else {
+    const shots = readdirSync(shotsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
+      .map((entry) => entry.name)
+      .sort();
+    for (const name of shots) {
+      const size = lstatSync(join(shotsDir, name)).size;
+      const over = size > (caps.screenshots?.max_bytes ?? 262144);
+      lines.push(`  screenshots/${name}: ${pretty(size)}${over ? ` (over cap: max ${pretty(caps.screenshots?.max_bytes ?? 262144)})` : ''}`);
+    }
+    if (shots.length < 3 || shots.length > (caps.screenshots?.max ?? 4)) {
+      lines.push(`  over cap: ${shots.length} screenshots (want 3 or 4)`);
+    }
+  }
+  const dossierBytes = lstatSync(dossierPath).size;
+  lines.push(`  dossier.json: ${pretty(dossierBytes)}${dossierBytes > 1572864 ? ' (over cap: max 1.5 MiB)' : ''}`);
+  console.log(['main.ts: handed in:', ...lines].join('\n'));
+}
+
+handoverSummary(out);
